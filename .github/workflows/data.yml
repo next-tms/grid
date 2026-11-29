@@ -23,8 +23,6 @@ jobs:
     name: Build
     runs-on: ubuntu-latest
     timeout-minutes: 300
-    outputs:
-      built: ${{ steps.plan.outputs.builds != '' }}
     env:
       DATA_DIR: ${{ github.workspace }}/tmp/data
       DATA_IMAGE: ghcr.io/${{ github.repository }}-data
@@ -69,7 +67,3 @@ jobs:
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
           docker buildx build "$DATA_DIR" --push -t "$DATA_IMAGE:latest" -t "$DATA_IMAGE:$VERSION"
-  push:
-    needs: build
-    if: needs.build.outputs.built == 'true'
-    uses: ./.github/workflows/push.yml

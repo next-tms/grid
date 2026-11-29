@@ -23,6 +23,39 @@ RSpec.describe(Overture::Place) do
 
       it { expect(described_class).not_to(be_available) }
     end
+
+    context 'with the same file' do
+      before do
+        described_class.available?
+        allow(Overture::Record.connection_pool).to(receive(:disconnect!))
+      end
+
+      it do
+        described_class.available?
+        expect(Overture::Record.connection_pool).not_to(have_received(:disconnect!))
+      end
+    end
+
+    context 'with a replaced file' do
+      before do
+        described_class.available?
+        allow(File).to(receive(:stat).and_call_original)
+        allow(File).to(receive(:stat).with(described_class.connection_db_config.database).and_return(instance_double(File::Stat, ino: 0)))
+        allow(Overture::Record.connection_pool).to(receive(:disconnect!))
+      end
+
+      after { Overture::Record.data_file_inode = :unknown }
+
+      it do
+        described_class.available?
+        expect(Overture::Record.connection_pool).to(have_received(:disconnect!))
+      end
+
+      it do
+        described_class.available?
+        expect(Overture::Record.data_file_inode).to(eq(0))
+      end
+    end
   end
 
   describe '.ransackable_attributes' do

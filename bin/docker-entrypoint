@@ -1,8 +1,12 @@
-#!/bin/bash -e
+#!/bin/sh
+set -e
 
-# If running the rails server then create or migrate existing database
-if [ "${@: -2:1}" == "./bin/rails" ] && [ "${@: -1:1}" == "server" ]; then
-  ./bin/rails db:prepare
+if [ "$(id -u)" = 0 ]; then
+  if [ -n "$GRID_DATA_IMAGE" ]; then
+    chown grid:grid "${GRID_DATA_DIRECTORY:-/usr/share/grid}"
+  fi
+
+  exec su-exec grid "$@"
 fi
 
-exec "${@}"
+exec "$@"

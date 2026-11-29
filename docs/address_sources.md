@@ -77,9 +77,9 @@ Google bills each Text Search by the most expensive field in the field mask. Gri
 
 ## Data Files
 
-Some providers read a SQLite file that ships in the Docker image, in `/usr/share/grid/`, instead of calling an API. Grid opens each file read-only as its own database. It does not import the rows into Postgres, and it never changes a file at runtime. Each file keeps the columns of its source, as the source names them.
+Some providers read a SQLite file in `/usr/share/grid/` instead of calling an API. Grid opens each file read-only as its own database. It does not import the rows into Postgres. Each file keeps the columns of its source, as the source names them. The files are not in the Docker image, because Overture alone is larger than the 8 GiB root filesystem of a Fly machine. Grid downloads them to a volume instead, as [Data Sync](#data-sync) describes.
 
-Each file uses the SQLite rollback journal, not WAL (write-ahead logging). A WAL file needs `-shm` and `-wal` files next to it, even for reads. The `grid` user cannot create files in `/usr/share/grid/`, so every query on a WAL file fails with `SQLite3::ReadOnlyException`. The schema sets `journal_mode = DELETE` when a build starts. `config/database.yml` sets the same mode for the read-only connections, because Rails asks for WAL on every SQLite connection by default.
+Each file uses the SQLite rollback journal, not WAL (write-ahead logging). A WAL file needs `-shm` and `-wal` files next to it, even for reads. A read-only connection cannot create them, so every query on a WAL file fails with `SQLite3::ReadOnlyException`. The schema sets `journal_mode = DELETE` when a build starts. `config/database.yml` sets the same mode for the read-only connections, because Rails asks for WAL on every SQLite connection by default.
 
 ## Overture Places File
 
@@ -105,25 +105,43 @@ Grid uses a file only if its schema version matches the version of the running c
 
 ## Data Image
 
-The data files ship in one Docker image, `ghcr.io/next-tms/grid-data`, on the GitHub container registry. The image holds only the files, in `/data/`. The Grid Dockerfile copies each file to `/usr/share/grid/` from the image that the `DATA_IMAGE` build argument names. Without the argument, the Dockerfile uses empty files, and Grid skips the providers that need them. To add a data file, add it to `DataImage::DATASETS` and add one `COPY` line to the Dockerfile.
+The data files ship in one Docker image, `ghcr.io/next-tms/grid-data`, on the GitHub container registry. The image holds only the files, in `/data/`. Docker stores each file as its own layer. The Grid image does not contain the files. It records the data image for its data version in `GRID_DATA_IMAGE`, for example `ghcr.io/next-tms/grid-data:8cd9f35f59b2`. To add a data file, add it to `DataImage::DATASETS`.
 
-Docker stores each file as its own layer, and identifies the layer by its content. The data image and the Grid Dockerfile use `COPY --link`, so a layer does not depend on the layers before it. So when only the GeoNames file changes, the Overture layer keeps its digest, and neither GitHub nor Fly moves those bytes again.
+The data image uses `COPY --link`, so a layer does not depend on the layers before it. So when only the GeoNames file changes, the Overture layer keeps its digest, and GitHub does not store those bytes again.
 
 The data image has two tags. `latest` is the newest image. The data version, for example `8cd9f35f59b2`, is a hash of the schema versions of all files, and it points to the newest image for those schema versions. `bin/rails data:version` prints it. Labels on the image record the release and the schema version of each file, for example `com.next-tms.grid-data.overture.release`.
 
 These GitHub Actions workflows keep the image current:
 
-- `data.yml` runs every day, after a push to `main` that changes a schema file, and on demand. It reads the labels of `latest`, the newest Overture release on S3, and the current month for GeoNames. `bin/rails data:plan` then lists the files to build again and writes the Dockerfile of the image. That Dockerfile copies each unchanged file from `latest`. If any file changed, the workflow builds it, pushes the image, and then runs `push.yml`. An Overture build takes more than two hours, and a GeoNames build takes about five minutes.
-- `push.yml` builds the Grid image after each push to `main` and pushes it to `ghcr.io/next-tms/grid`, tagged with the commit SHA and `latest`. It looks up the data image for the data version of the code and passes its digest as `DATA_IMAGE`. If no data image exists yet, for example while `data.yml` builds after a schema change, it pushes an image without the data and shows a warning. The run of `push.yml` at the end of `data.yml` adds the data again. The workflow does not deploy. You deploy an image of your choice to your own host.
+- `data.yml` runs every day, after a push to `main` that changes a schema file, and on demand. It reads the labels of `latest`, the newest Overture release on S3, and the current month for GeoNames. `bin/rails data:plan` then lists the files to build again and writes the Dockerfile of the image. That Dockerfile copies each unchanged file from `latest`. If any file changed, the workflow builds it and pushes the image. Each Grid machine then installs the new image, so a data release needs no deploy. An Overture build takes more than two hours, and a GeoNames build takes about five minutes.
+- `push.yml` builds the Grid image after each push to `main` and pushes it to `ghcr.io/next-tms/grid`, tagged with the commit SHA and `latest`. It passes the data image tag for the data version of the code as `GRID_DATA_IMAGE`. After a schema change, `data.yml` must finish before that tag exists. Until then, the sync fails and retries, and Grid skips the providers that need the files. The workflow does not deploy. You deploy an image of your choice to your own host.
 - `checks.yml` runs `bin/ci` on each push to a branch other than `main`, and before each deploy.
 
-GitHub turns off a scheduled workflow after 60 days without activity in the repository. If that happens, enable `data.yml` again on the Actions page. The first push creates the `grid-data` package. The package can stay private, because the workflows log in to the GitHub container registry with their own token. If your host pulls the `grid` package without a login, the package must be public.
+GitHub turns off a scheduled workflow after 60 days without activity in the repository. If that happens, enable `data.yml` again on the Actions page. The first push creates the `grid-data` package. If the package is private, each Grid machine needs `GRID_DATA_TOKEN`, a GitHub token with the `read:packages` scope. If your host pulls the `grid` package without a login, the package must be public.
+
+## Data Sync
+
+`web.sh` starts `bin/data-sync` next to Puma. The sync script runs without Rails. Every hour, it reads the manifest of `GRID_DATA_IMAGE` from the registry. If the manifest digest is not the digest in `/usr/share/grid/.grid-data-digest`, it downloads each layer to `/usr/share/grid/.download/`. Then it renames each file over the old file and writes the new digest. A rename on the same disk is atomic, so a reader sees the old file or the new file, never a partial file.
+
+Puma serves requests during the download. Open SQLite connections keep the old file until they close. Before each lookup, `DataFile.available?` compares the inode (the file's identity on disk) with the inode at the last check. If it changed, Grid closes the connections of that file and clears the cached schema, so the next query opens the new file. On the first boot the volume is empty, so Grid skips GeoNames and Overture until the first download is complete.
+
+The sync needs a disk with space for all the files plus one more copy of the largest file. Mount a volume of at least 25 GB at `/usr/share/grid/`. If `GRID_DATA_DIRECTORY` is not a mount point, the sync logs an error and downloads nothing, so it cannot fill the root filesystem. The entrypoint runs as root only to give the `grid` user the volume, and then runs the command as `grid`. A release command, for example `bin/rails db:prepare`, needs no data files, so it can run on a machine without the volume.
+
+The sync reads these environment variables:
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `GRID_DATA_DIRECTORY` | `/usr/share/grid` | The folder of the data files. |
+| `GRID_DATA_IMAGE` | Set by `push.yml` | The data image to install. If it is empty, the sync does not run. |
+| `GRID_DATA_INTERVAL` | `3600` | The seconds between two checks. |
+| `GRID_DATA_RETRY_INTERVAL` | `300` | The seconds before the next try after an error. |
+| `GRID_DATA_TOKEN` | None | A GitHub token with the `read:packages` scope, for a private data image. |
 
 ## Data Files in Development
 
 In development, Grid reads `db/geo_names.sqlite3` and `db/overture.sqlite3`. Git and Docker ignore them. A file can be an old release, but it must have the schema version of your code.
 
-`docker compose up` mounts `db/` read-only at `/usr/share/grid/`, so the production image in Compose uses your local data files too.
+`docker compose up` mounts `db/` read-only at `/usr/share/grid/`, so the production image in Compose uses your local data files too. A local build has no `GRID_DATA_IMAGE`, so the sync does not run.
 
 To copy the files from the newest image, run these commands with Docker:
 
