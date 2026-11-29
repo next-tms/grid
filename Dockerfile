@@ -1,6 +1,4 @@
 # syntax=docker/dockerfile:1.19
-ARG DATA_IMAGE=no-data
-
 FROM golang:1.27.3-alpine3.24 AS caddy
 ARG CADDY_VERSION=2.11.7
 
@@ -22,11 +20,6 @@ ENV MALLOC_CONF=background_thread:true
 ENV RAILS_ENV=production
 ENV RUBY_YJIT_ENABLE=1
 
-FROM base AS no-data
-RUN mkdir /data && touch /data/geo_names.sqlite3 /data/overture.sqlite3
-
-FROM ${DATA_IMAGE} AS data
-
 FROM base AS build
 RUN apk add --no-cache --virtual .gem-installdeps build-base \
                                                   git \
@@ -46,6 +39,7 @@ RUN bundle config set --global frozen 1 && \
 
 COPY . /app
 RUN bundle exec bootsnap precompile app/ lib/
+RUN mkdir -p tmp/pids tmp/sockets
 RUN rm -rf $GEM_HOME/cache && \
     find $GEM_HOME -name "*.c" -delete && \
     find $GEM_HOME -name "*.o" -delete && \
@@ -54,29 +48,26 @@ RUN rm -rf $GEM_HOME/cache && \
 
 FROM base AS runtime
 
-RUN apk add --no-cache curl
+RUN apk add --no-cache curl su-exec tar
+RUN addgroup -g 1000 grid && adduser -u 1000 -G grid -s /bin/sh -D grid
 
 COPY --from=build /usr/local/bundle /usr/local/bundle
-COPY --from=build /app /app
+COPY --chown=grid:grid --from=build /app /app
 COPY --from=caddy /src/caddy /usr/local/bin/caddy
 
 WORKDIR /app
-
-RUN mkdir -p tmp/pids tmp/sockets
 
 ENV PORT=4743
 ENV PUMA_SOCKET=/app/tmp/sockets/puma.sock
 ENV RACK_ENV=production
 
-RUN addgroup -g 1000 grid && adduser -u 1000 -G grid -s /bin/sh -D grid
-RUN chown -R grid:grid /app
-
+ARG GRID_DATA_IMAGE=""
 ENV GEO_NAMES_DATABASE=/usr/share/grid/geo_names.sqlite3
+ENV GRID_DATA_DIRECTORY=/usr/share/grid
+ENV GRID_DATA_IMAGE=$GRID_DATA_IMAGE
 ENV OVERTURE_DATABASE=/usr/share/grid/overture.sqlite3
-COPY --link --from=data /data/geo_names.sqlite3 /usr/share/grid/geo_names.sqlite3
-COPY --link --from=data /data/overture.sqlite3 /usr/share/grid/overture.sqlite3
-
-USER grid
+RUN mkdir -p /usr/share/grid
 
 EXPOSE 4743
+ENTRYPOINT ["/app/bin/docker-entrypoint"]
 CMD ["./web.sh"]

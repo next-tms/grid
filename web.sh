@@ -2,6 +2,10 @@
 set -e
 
 cleanup() {
+  if [ ! -z "$DATA_SYNC_PID" ] && kill -0 "$DATA_SYNC_PID" 2>/dev/null; then
+    kill -TERM "$DATA_SYNC_PID" 2>/dev/null || true
+  fi
+
   if [ ! -z "$CADDY_PID" ] && kill -0 "$CADDY_PID" 2>/dev/null; then
     kill -TERM "$CADDY_PID" 2>/dev/null || true
     wait "$CADDY_PID" 2>/dev/null || true
@@ -16,6 +20,9 @@ cleanup() {
 }
 
 trap cleanup TERM INT QUIT
+
+bin/data-sync &
+DATA_SYNC_PID=$!
 
 bundle exec puma -C config/puma.rb &
 PUMA_PID=$!

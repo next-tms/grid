@@ -31,20 +31,13 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Find the data image
+      - name: Name the data image
         id: data
-        run: |
-          version=$(bin/rails data:version)
-          if digest=$(docker buildx imagetools inspect "$DATA_IMAGE:$version" --format '{{json .Manifest}}' | jq -er .digest); then
-            echo "image=$DATA_IMAGE@$digest" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No grid-data image $version yet, so this image has no data files."
-            echo "image=no-data" >> "$GITHUB_OUTPUT"
-          fi
+        run: echo "image=$DATA_IMAGE:$(bin/rails data:version)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           build-args: |
-            DATA_IMAGE=${{ steps.data.outputs.image }}
+            GRID_DATA_IMAGE=${{ steps.data.outputs.image }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           context: .

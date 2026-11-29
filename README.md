@@ -14,7 +14,7 @@ A provider is an external source of address data, for example an API or a data f
 | [Overture Maps](https://overturemaps.org) Places | `overture` | US | Verification, geocode, business details, place search | `open_data` | Free |
 | [Smarty](https://www.smarty.com) US Street and US ZIP Code APIs | `smarty` | US and territories | Verification, geocode, time zone | `certified` | Low |
 
-GeoNames and Overture are built in. Their data ships as SQLite files in the Docker image, so they need no credentials and no network. If `GEONAMES_USERNAME` is set, GeoNames also uses its API for time zones, because the API knows the time zone borders. The other providers call an external API.
+GeoNames and Overture are built in. Their data is SQLite files that Grid downloads to a volume, so they need no credentials and no API calls. If `GEONAMES_USERNAME` is set, GeoNames also uses its API for time zones, because the API knows the time zone borders. The other providers call an external API.
 
 Google never verifies addresses in Grid. Grid calls Google only when no open data provider has businesses at the address, and never for a residential address.
 

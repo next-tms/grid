@@ -1,0 +1,19 @@
+#!/usr/bin/env ruby
+require_relative '../lib/data_sync'
+
+$stdout.sync = true
+image = ENV.fetch('GRID_DATA_IMAGE', '')
+exit if image.empty?
+
+sync = DataSync.new(directory: ENV.fetch('GRID_DATA_DIRECTORY', '/usr/share/grid'), image:, token: ENV.fetch('GRID_DATA_TOKEN', nil))
+
+clock = -> { Process.clock_gettime(Process::CLOCK_MONOTONIC) }
+
+loop do
+  started = clock.call
+  puts("data-sync: installed #{image} (#{sync.installed}) in #{(clock.call - started).round} seconds") if sync.call
+  sleep(Integer(ENV.fetch('GRID_DATA_INTERVAL', '3600')))
+rescue StandardError => e
+  warn("data-sync: #{e.class}: #{e.message}")
+  sleep(Integer(ENV.fetch('GRID_DATA_RETRY_INTERVAL', '300')))
+end
